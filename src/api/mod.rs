@@ -49,6 +49,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/accounts", get(api_accounts).post(api_create_account))
         .route("/api/transactions", get(api_transactions))
         .route("/api/import", post(api_import))
+        .route("/api/inbox", get(api_inbox))
         .route("/api/budgets", get(api_budgets))
         .route("/api/net-worth", get(api_net_worth))
         .route("/api/subscriptions", get(api_subscriptions))
@@ -72,7 +73,10 @@ async fn dashboard_page(State(state): State<AppState>) -> Response {
         Ok(s) => Html(ui::dashboard(&s)).into_response(),
         Err(_) => {
             error_event("dashboard page failed");
-            (StatusCode::INTERNAL_SERVER_ERROR, Html(ui::error_page("Could not load dashboard.")))
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Html(ui::error_page("Could not load dashboard.")),
+            )
                 .into_response()
         }
     }
@@ -112,11 +116,7 @@ async fn create_account_form(
 ) -> Response {
     if let Err(e) = insert_manual_account(&state.db, &form) {
         error_event("create account failed");
-        return (
-            StatusCode::BAD_REQUEST,
-            Html(ui::error_page(&e)),
-        )
-            .into_response();
+        return (StatusCode::BAD_REQUEST, Html(ui::error_page(&e))).into_response();
     }
     Redirect::to("/accounts").into_response()
 }
@@ -132,11 +132,7 @@ async fn delete_account_form(
 ) -> Response {
     if let Err(e) = delete_account(&state.db, &form.id) {
         error_event("delete account failed");
-        return (
-            StatusCode::BAD_REQUEST,
-            Html(ui::error_page(&e)),
-        )
-            .into_response();
+        return (StatusCode::BAD_REQUEST, Html(ui::error_page(&e))).into_response();
     }
     Redirect::to("/accounts").into_response()
 }
@@ -153,11 +149,7 @@ async fn rename_account_form(
 ) -> Response {
     if let Err(e) = rules::rename_account(&state.db, &form.id, &form.name) {
         error_event("rename account failed");
-        return (
-            StatusCode::BAD_REQUEST,
-            Html(ui::error_page(&e)),
-        )
-            .into_response();
+        return (StatusCode::BAD_REQUEST, Html(ui::error_page(&e))).into_response();
     }
     Redirect::to("/accounts").into_response()
 }
@@ -182,10 +174,7 @@ pub struct SeedForm {
     pub fresh: Option<String>,
 }
 
-async fn seed_accounts_form(
-    State(state): State<AppState>,
-    Form(form): Form<SeedForm>,
-) -> Response {
+async fn seed_accounts_form(State(state): State<AppState>, Form(form): Form<SeedForm>) -> Response {
     let fresh = matches!(
         form.fresh.as_deref().map(str::trim),
         Some("1") | Some("true") | Some("on") | Some("yes")
@@ -229,11 +218,7 @@ async fn edit_transaction_form(
         is_sub,
     ) {
         error_event("edit transaction failed");
-        return (
-            StatusCode::BAD_REQUEST,
-            Html(ui::error_page(&e)),
-        )
-            .into_response();
+        return (StatusCode::BAD_REQUEST, Html(ui::error_page(&e))).into_response();
     }
     Redirect::to("/transactions").into_response()
 }
@@ -299,11 +284,7 @@ async fn create_rule_form(
         form.priority.unwrap_or(100),
     ) {
         error_event("create category rule failed");
-        return (
-            StatusCode::BAD_REQUEST,
-            Html(ui::error_page(&e)),
-        )
-            .into_response();
+        return (StatusCode::BAD_REQUEST, Html(ui::error_page(&e))).into_response();
     }
     info_event("category rule created");
     Redirect::to("/rules").into_response()
@@ -314,17 +295,10 @@ pub struct RuleIdForm {
     pub id: String,
 }
 
-async fn delete_rule_form(
-    State(state): State<AppState>,
-    Form(form): Form<RuleIdForm>,
-) -> Response {
+async fn delete_rule_form(State(state): State<AppState>, Form(form): Form<RuleIdForm>) -> Response {
     if let Err(e) = rules::delete_rule(&state.db, &form.id) {
         error_event("delete category rule failed");
-        return (
-            StatusCode::BAD_REQUEST,
-            Html(ui::error_page(&e)),
-        )
-            .into_response();
+        return (StatusCode::BAD_REQUEST, Html(ui::error_page(&e))).into_response();
     }
     info_event("category rule deleted");
     Redirect::to("/rules").into_response()
@@ -346,11 +320,7 @@ async fn toggle_rule_form(
     );
     if let Err(e) = rules::set_rule_enabled(&state.db, &form.id, enabled) {
         error_event("toggle category rule failed");
-        return (
-            StatusCode::BAD_REQUEST,
-            Html(ui::error_page(&e)),
-        )
-            .into_response();
+        return (StatusCode::BAD_REQUEST, Html(ui::error_page(&e))).into_response();
     }
     Redirect::to("/rules").into_response()
 }
@@ -401,7 +371,10 @@ fn insert_manual_account(db: &Db, form: &AccountForm) -> Result<(), String> {
             ty,
             bal,
             bal,
-            form.institution.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            form.institution
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -410,7 +383,7 @@ fn insert_manual_account(db: &Db, form: &AccountForm) -> Result<(), String> {
 
 async fn import_page(State(state): State<AppState>) -> Response {
     match finance::list_accounts(&state.db) {
-        Ok(a) => Html(ui::import_page(&a, None)).into_response(),
+        Ok(a) => Html(ui::import_page(&a, None, inbox_hint(&state.config))).into_response(),
         Err(_) => {
             error_event("import page failed");
             (
@@ -424,8 +397,10 @@ async fn import_page(State(state): State<AppState>) -> Response {
 
 async fn import_form(State(state): State<AppState>, multipart: Multipart) -> Response {
     match read_import_upload(multipart).await {
-        Ok((account_id, filename, bytes)) => {
-            match import::import_bytes(&state.db, &account_id, &filename, &bytes) {
+        Ok((account_id, account_name, filename, bytes)) => {
+            match import::resolve_account_ref(&state.db, &account_id, &account_name)
+                .and_then(|resolved| import::import_bytes(&state.db, &resolved, &filename, &bytes))
+            {
                 Ok(result) => {
                     let msg = format!(
                         "Imported {imported} transactions from {format} ({skipped} already present).",
@@ -434,19 +409,19 @@ async fn import_form(State(state): State<AppState>, multipart: Multipart) -> Res
                         skipped = result.skipped
                     );
                     match finance::list_accounts(&state.db) {
-                        Ok(a) => Html(ui::import_page(&a, Some(msg))).into_response(),
+                        Ok(a) => Html(ui::import_page(&a, Some(msg), inbox_hint(&state.config)))
+                            .into_response(),
                         Err(_) => Redirect::to("/transactions").into_response(),
                     }
                 }
                 Err(e) => {
                     error_event("import failed");
                     match finance::list_accounts(&state.db) {
-                        Ok(a) => Html(ui::import_page(&a, Some(e))).into_response(),
-                        Err(_) => (
-                            StatusCode::BAD_REQUEST,
-                            Html(ui::error_page(&e)),
-                        )
+                        Ok(a) => Html(ui::import_page(&a, Some(e), inbox_hint(&state.config)))
                             .into_response(),
+                        Err(_) => {
+                            (StatusCode::BAD_REQUEST, Html(ui::error_page(&e))).into_response()
+                        }
                     }
                 }
             }
@@ -454,12 +429,10 @@ async fn import_form(State(state): State<AppState>, multipart: Multipart) -> Res
         Err(e) => {
             error_event("import upload failed");
             match finance::list_accounts(&state.db) {
-                Ok(a) => Html(ui::import_page(&a, Some(e))).into_response(),
-                Err(_) => (
-                    StatusCode::BAD_REQUEST,
-                    Html(ui::error_page(&e)),
-                )
-                    .into_response(),
+                Ok(a) => {
+                    Html(ui::import_page(&a, Some(e), inbox_hint(&state.config))).into_response()
+                }
+                Err(_) => (StatusCode::BAD_REQUEST, Html(ui::error_page(&e))).into_response(),
             }
         }
     }
@@ -467,8 +440,9 @@ async fn import_form(State(state): State<AppState>, multipart: Multipart) -> Res
 
 async fn read_import_upload(
     mut multipart: Multipart,
-) -> Result<(String, String, Vec<u8>), String> {
+) -> Result<(String, String, String, Vec<u8>), String> {
     let mut account_id = String::new();
+    let mut account_name = String::new();
     let mut filename = String::from("upload.csv");
     let mut bytes: Option<Vec<u8>> = None;
 
@@ -480,6 +454,13 @@ async fn read_import_upload(
         let name = field.name().unwrap_or("").to_string();
         if name == "account_id" {
             account_id = field
+                .text()
+                .await
+                .map_err(|_| "Could not read the account field.".to_string())?;
+            continue;
+        }
+        if name == "account_name" {
+            account_name = field
                 .text()
                 .await
                 .map_err(|_| "Could not read the account field.".to_string())?;
@@ -506,11 +487,14 @@ async fn read_import_upload(
     if bytes.is_empty() {
         return Err("The uploaded file was empty.".into());
     }
-    Ok((account_id, filename, bytes))
+    Ok((account_id, account_name, filename, bytes))
 }
 
 async fn budgets_page(State(state): State<AppState>) -> Response {
-    match (finance::list_budgets(&state.db), ui::budget_spend_this_month(&state.db)) {
+    match (
+        finance::list_budgets(&state.db),
+        ui::budget_spend_this_month(&state.db),
+    ) {
         (Ok(b), Ok(s)) => Html(ui::budgets_page(&b, &s)).into_response(),
         _ => {
             error_event("budgets page failed");
@@ -600,8 +584,10 @@ async fn api_transactions(State(state): State<AppState>) -> Response {
 
 async fn api_import(State(state): State<AppState>, multipart: Multipart) -> Response {
     match read_import_upload(multipart).await {
-        Ok((account_id, filename, bytes)) => {
-            match import::import_bytes(&state.db, &account_id, &filename, &bytes) {
+        Ok((account_id, account_name, filename, bytes)) => {
+            match import::resolve_account_ref(&state.db, &account_id, &account_name)
+                .and_then(|resolved| import::import_bytes(&state.db, &resolved, &filename, &bytes))
+            {
                 Ok(result) => Json(import::import_result_json(result)).into_response(),
                 Err(e) => {
                     error_event("api import failed");
@@ -636,7 +622,9 @@ pub struct SeedBody {
 async fn api_seed(State(state): State<AppState>, body: Option<Json<SeedBody>>) -> Response {
     let fresh = body.and_then(|b| b.fresh).unwrap_or(false);
     match seed::seed_database(&state.db, fresh) {
-        Ok((seeded, message)) => Json(json!({ "seeded": seeded, "message": message })).into_response(),
+        Ok((seeded, message)) => {
+            Json(json!({ "seeded": seeded, "message": message })).into_response()
+        }
         Err(_) => {
             error_event("seed failed");
             (
@@ -715,6 +703,22 @@ async fn api_teller_sync(State(state): State<AppState>) -> Response {
             error_event("teller sync failed");
             (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response()
         }
+    }
+}
+
+async fn api_inbox(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "enabled": state.config.inbox_enabled,
+        "directory": state.config.inbox_dir,
+        "interval_seconds": state.config.inbox_interval_seconds,
+    }))
+}
+
+fn inbox_hint(config: &Config) -> Option<String> {
+    if config.inbox_enabled {
+        Some(config.inbox_dir.display().to_string())
+    } else {
+        None
     }
 }
 

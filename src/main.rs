@@ -5,6 +5,7 @@ mod config;
 mod db;
 mod desktop;
 mod import;
+mod inbox;
 mod plaid;
 mod server;
 mod teller;

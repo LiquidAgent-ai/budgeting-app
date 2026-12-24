@@ -4,6 +4,7 @@ use crate::api::{router, AppState};
 use crate::config::logging::{error_event, info_event, short_reason};
 use crate::config::Config;
 use crate::db::Db;
+use crate::inbox;
 use crate::{plaid, teller};
 use axum::Router;
 use std::net::SocketAddr;
@@ -34,6 +35,7 @@ async fn serve(config: Config) -> Result<(), String> {
     let db = Arc::new(opened);
 
     spawn_auto_sync(config.clone(), Arc::clone(&db));
+    spawn_inbox_watch(config.clone(), Arc::clone(&db));
 
     let state = AppState {
         db,
@@ -126,6 +128,45 @@ async fn run_scheduled_sync(config: &Config, db: &Db) {
     info_event(&format!(
         "scheduled bank sync finished plaid_ok={plaid_ok} plaid_failed={plaid_failed} teller_ok={teller_ok} teller_failed={teller_failed}"
     ));
+}
+
+/// Scan the local statement inbox on an interval. No bank login and no API fees.
+fn spawn_inbox_watch(config: Config, db: Arc<Db>) {
+    if !config.inbox_enabled {
+        return;
+    }
+    let dir = config.inbox_dir.clone();
+    let secs = config.inbox_interval_seconds.max(5);
+    if let Err(e) = inbox::ensure_layout(&dir) {
+        error_event(&format!(
+            "statement inbox could not start: {}",
+            short_reason(&e)
+        ));
+        return;
+    }
+    info_event(&format!("statement inbox enabled interval_seconds={secs}"));
+    tokio::spawn(async move {
+        let interval = Duration::from_secs(secs);
+        loop {
+            match inbox::scan_once(&db, &dir) {
+                Ok(summary) if summary.did_work() => {
+                    info_event(&format!(
+                        "statement inbox finished files_imported={} files_skipped={} files_failed={} rows_imported={} rows_skipped={}",
+                        summary.imported_files,
+                        summary.skipped_files,
+                        summary.failed_files,
+                        summary.imported_rows,
+                        summary.skipped_rows
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    error_event(&format!("statement inbox failed: {}", short_reason(&e)));
+                }
+            }
+            tokio::time::sleep(interval).await;
+        }
+    });
 }
 
 async fn shutdown_signal() {

@@ -80,8 +80,7 @@ pub fn import_bytes(
                 import_fingerprint: Some(&fingerprint),
             };
             match duplicates::classify(&tx, &incoming)? {
-                DuplicateDecision::SameProvider { .. }
-                | DuplicateDecision::ContentMatch { .. } => {
+                DuplicateDecision::SameProvider { .. } | DuplicateDecision::ContentMatch { .. } => {
                     skipped += 1;
                     continue;
                 }
@@ -138,11 +137,7 @@ pub fn import_result_json(result: ImportResult) -> Value {
 fn ensure_account(db: &Db, account_id: &str) -> Result<(), String> {
     let conn = db.lock()?;
     let found: i64 = conn
-        .query_row(
-            sql::COUNT_ACCOUNTS_BY_ID,
-            params![account_id],
-            |r| r.get(0),
-        )
+        .query_row(sql::COUNT_ACCOUNTS_BY_ID, params![account_id], |r| r.get(0))
         .map_err(|e| e.to_string())?;
     if found == 0 {
         return Err("That account was not found.".into());
@@ -150,8 +145,83 @@ fn ensure_account(db: &Db, account_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Lowercase a label and treat `_` / `-` as spaces so `Chase_Checking` matches `Chase Checking`.
+pub fn normalize_account_key(value: &str) -> String {
+    let mut out = String::new();
+    let mut prev_space = false;
+    for ch in value.chars() {
+        let ch = if ch == '_' || ch == '-' { ' ' } else { ch };
+        if ch.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.extend(ch.to_lowercase());
+            prev_space = false;
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Resolve an account id from an id, exact name, or normalized name.
+pub fn find_account_id(db: &Db, reference: &str) -> Result<String, String> {
+    let reference = reference.trim();
+    if reference.is_empty() {
+        return Err("Choose an account for these transactions.".into());
+    }
+    let accounts = crate::db::finance::list_accounts(db)?;
+    if let Some(account) = accounts.iter().find(|a| a.id == reference) {
+        return Ok(account.id.clone());
+    }
+    let exact: Vec<_> = accounts
+        .iter()
+        .filter(|a| a.name.eq_ignore_ascii_case(reference))
+        .collect();
+    if exact.len() == 1 {
+        return Ok(exact[0].id.clone());
+    }
+    if exact.len() > 1 {
+        return Err("More than one account has that name. Use the account id.".into());
+    }
+    let needle = normalize_account_key(reference);
+    if needle.is_empty() {
+        return Err("That account was not found.".into());
+    }
+    let fuzzy: Vec<_> = accounts
+        .iter()
+        .filter(|a| normalize_account_key(&a.name) == needle)
+        .collect();
+    if fuzzy.len() == 1 {
+        return Ok(fuzzy[0].id.clone());
+    }
+    if fuzzy.len() > 1 {
+        return Err("More than one account has that name. Use the account id.".into());
+    }
+    Err("That account was not found.".into())
+}
+
+/// Prefer `account_id` when present; otherwise resolve `account_name`.
+pub fn resolve_account_ref(
+    db: &Db,
+    account_id: &str,
+    account_name: &str,
+) -> Result<String, String> {
+    let account_id = account_id.trim();
+    if !account_id.is_empty() {
+        ensure_account(db, account_id)?;
+        return Ok(account_id.to_string());
+    }
+    find_account_id(db, account_name)
+}
+
 fn import_id(account_id: &str, row: &ParsedTxn) -> String {
-    if let Some(ext) = row.external_id.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+    if let Some(ext) = row
+        .external_id
+        .as_ref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
         return format!("import:{account_id}:{ext}");
     }
     // Stable fingerprint for re-imports of the same CSV row.
@@ -328,8 +398,17 @@ fn detect_columns(header: &[String]) -> Option<ColumnMap> {
         "sum",
         "transactionamount",
     ]);
-    let debit = find(&["debit", "withdrawal", "withdrawals", "outflow", "charge", "charges"]);
-    let credit = find(&["credit", "deposit", "deposits", "inflow", "payment", "payments"]);
+    let debit = find(&[
+        "debit",
+        "withdrawal",
+        "withdrawals",
+        "outflow",
+        "charge",
+        "charges",
+    ]);
+    let credit = find(&[
+        "credit", "deposit", "deposits", "inflow", "payment", "payments",
+    ]);
     if amount.is_none() && debit.is_none() && credit.is_none() {
         return None;
     }
@@ -667,8 +746,7 @@ fn parse_ofx(text: &str) -> Result<Vec<ParsedTxn>, String> {
 }
 
 fn find_ci(hay: &str, needle: &str) -> Option<usize> {
-    hay.to_ascii_lowercase()
-        .find(&needle.to_ascii_lowercase())
+    hay.to_ascii_lowercase().find(&needle.to_ascii_lowercase())
 }
 
 fn ofx_tag(block: &str, tag: &str) -> Option<String> {
@@ -728,11 +806,13 @@ fn parse_qif(text: &str) -> Result<Vec<ParsedTxn>, String> {
         match code {
             'D' => date = parse_date(rest),
             'T' | 'U' => amount = parse_amount(rest).ok(),
-            'P' => name = Some(if rest.is_empty() {
-                "Imported transaction".into()
-            } else {
-                rest.to_string()
-            }),
+            'P' => {
+                name = Some(if rest.is_empty() {
+                    "Imported transaction".into()
+                } else {
+                    rest.to_string()
+                })
+            }
             'M' => memo = Some(rest.to_string()).filter(|s| !s.is_empty()),
             '^' => push(&mut out, &mut date, &mut amount, &mut name, &mut memo),
             '!' | 'C' | 'N' | 'A' | 'L' | 'S' | 'E' | '$' | 'F' | 'B' | 'X' | 'Y' => {}
@@ -815,5 +895,15 @@ D06/03/2024\nT3200.00\nPPAYROLL\n^\n";
         // Majority negative in file → flip so spend is positive.
         assert!((rows[0].amount - 54.20).abs() < 0.001);
         assert!((rows[2].amount - (-3200.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn normalize_account_key_treats_separators_as_spaces() {
+        assert_eq!(normalize_account_key("Chase_Checking"), "chase checking");
+        assert_eq!(normalize_account_key("  Amex-Gold  "), "amex gold");
+        assert_eq!(
+            normalize_account_key("Everyday   Checking"),
+            "everyday checking"
+        );
     }
 }

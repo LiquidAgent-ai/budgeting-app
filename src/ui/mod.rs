@@ -75,7 +75,12 @@ fn category_options(selected: &str) -> String {
         } else {
             ""
         };
-        let _ = write!(out, r#"<option value="{}"{sel}>{}</option>"#, esc(c), esc(c));
+        let _ = write!(
+            out,
+            r#"<option value="{}"{sel}>{}</option>"#,
+            esc(c),
+            esc(c)
+        );
     }
     if !selected.is_empty() && !matched {
         let _ = write!(
@@ -92,7 +97,7 @@ pub fn landing(bank_ready: bool) -> String {
     let bank = if bank_ready {
         "<p class=\"muted\">Bank linking is configured (read-only via Teller or Plaid).</p>"
     } else {
-        "<p class=\"muted\">Add a free Teller application id (or Plaid sandbox keys) to link banks. CSV/OFX import works without them. Demo data is optional from Accounts.</p>"
+        "<p class=\"muted\">CSV/OFX import and the statement inbox work without Teller or Plaid. Bank linking stays optional. Demo data is optional from Accounts.</p>"
     };
     format!(
         r#"<!DOCTYPE html>
@@ -178,11 +183,7 @@ pub fn dashboard(summary: &DashboardSummary) -> String {
     layout("Dashboard", "dashboard", &body)
 }
 
-pub fn accounts_page(
-    accounts: &[Account],
-    teller: TellerStatus,
-    plaid_ready: bool,
-) -> String {
+pub fn accounts_page(accounts: &[Account], teller: TellerStatus, plaid_ready: bool) -> String {
     let mut rows = String::new();
     for a in accounts {
         let _ = write!(
@@ -446,7 +447,11 @@ pub fn rules_page(rules_list: &[CategoryRule], tags: &[Tag], notice: Option<Stri
     }
     let mut tag_chips = String::new();
     for t in tags {
-        let _ = write!(tag_chips, r#"<span class="tag-chip">{}</span>"#, esc(&t.name));
+        let _ = write!(
+            tag_chips,
+            r#"<span class="tag-chip">{}</span>"#,
+            esc(&t.name)
+        );
     }
     if tag_chips.is_empty() {
         tag_chips = r#"<span class="muted">No tags yet.</span>"#.into();
@@ -495,7 +500,11 @@ pub fn rules_page(rules_list: &[CategoryRule], tags: &[Tag], notice: Option<Stri
     layout("Rules", "rules", &body)
 }
 
-pub fn import_page(accounts: &[Account], notice: Option<String>) -> String {
+pub fn import_page(
+    accounts: &[Account],
+    notice: Option<String>,
+    inbox_dir: Option<String>,
+) -> String {
     let mut options = String::from(r#"<option value="">Select account</option>"#);
     for a in accounts {
         let label = match a.institution_name.as_deref() {
@@ -518,11 +527,24 @@ pub fn import_page(accounts: &[Account], notice: Option<String>) -> String {
     } else {
         ""
     };
+    let inbox_html = match inbox_dir {
+        Some(dir) => format!(
+            r#"<section class="panel">
+  <h2>Statement inbox</h2>
+  <p class="muted">Drop a CSV, TSV, OFX, QFX, or QIF export into a folder named after the account. Anchored imports it within about half a minute. You sign in to the bank yourself; Anchored never stores bank passwords.</p>
+  <p><code>{}</code></p>
+  <p class="muted">Example: <code>Everyday Checking/export.csv</code>. A root file can use <code>mapping.json</code>, such as <code>{{"Activity.csv":"Amex Gold"}}</code>. Imported files move to <code>processed</code>.</p>
+</section>"#,
+            esc(&dir)
+        ),
+        None => String::new(),
+    };
     let body = format!(
         r#"<h1>Import</h1>
 <p class="muted">Bring in transactions from a bank or credit-card export without connecting Teller or Plaid. Supports CSV, TSV, OFX, QFX, and QIF.</p>
 {notice}
 {empty}
+{inbox}
 <form class="panel" method="post" action="/import" enctype="multipart/form-data">
   <h2>Statement file</h2>
   <div class="grid">
@@ -538,6 +560,7 @@ pub fn import_page(accounts: &[Account], notice: Option<String>) -> String {
 <p class="muted">Amounts follow the same sign as Plaid: spend is positive, income is negative. Duplicates are skipped — same file twice, QFX then bank sync, or matching spend already on the account.</p>"#,
         notice = notice_html,
         empty = empty,
+        inbox = inbox_html,
         options = options
     );
     layout("Import", "import", &body)
@@ -633,19 +656,18 @@ pub fn error_page(msg: &str) -> String {
     layout(
         "Error",
         "",
-        &format!("<h1>Something went wrong</h1><p class=\"muted\">{}</p>", esc(msg)),
+        &format!(
+            "<h1>Something went wrong</h1><p class=\"muted\">{}</p>",
+            esc(msg)
+        ),
     )
 }
 
-pub fn budget_spend_this_month(
-    db: &crate::db::Db,
-) -> Result<Vec<(String, f64)>, String> {
+pub fn budget_spend_this_month(db: &crate::db::Db) -> Result<Vec<(String, f64)>, String> {
     let start = finance::month_start();
     let conn = db.lock()?;
     let mut stmt = conn
-        .prepare(
-            sql::SELECT_BUDGET_SPEND_BY_CATEGORY,
-        )
+        .prepare(sql::SELECT_BUDGET_SPEND_BY_CATEGORY)
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(rusqlite::params![start], |r| Ok((r.get(0)?, r.get(1)?)))

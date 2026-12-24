@@ -22,6 +22,9 @@ db-key.bin
 *.db
 *.db-wal
 *.db-shm
+# Dropped bank/card exports (keep the empty inbox folder)
+/data/inbox/**
+!/data/inbox/.gitkeep
 *.plaintext-bak
 *.encrypting
 .DS_Store

@@ -26,6 +26,9 @@ services:
       TELLER_KEY_PATH: ${TELLER_KEY_PATH:-}
       TELLER_CERT_PEM: ${TELLER_CERT_PEM:-}
       TELLER_KEY_PEM: ${TELLER_KEY_PEM:-}
+      ANCHORED_INBOX_ENABLED: ${ANCHORED_INBOX_ENABLED:-1}
+      ANCHORED_INBOX_DIR: ${ANCHORED_INBOX_DIR:-/data/inbox}
+      ANCHORED_INBOX_INTERVAL_SECONDS: ${ANCHORED_INBOX_INTERVAL_SECONDS:-30}
     volumes:
       - ${ANCHORED_DATA:-anchored-data}:/data
     restart: unless-stopped

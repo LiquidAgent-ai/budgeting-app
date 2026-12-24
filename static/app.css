@@ -125,10 +125,11 @@ th { color: var(--muted); font-weight: 500; font-size: 0.78rem; text-transform: 
 }
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
   gap: 0.85rem;
   margin-bottom: 0.9rem;
 }
+.grid > * { min-width: 0; }
 label { display: grid; gap: 0.35rem; font-size: 0.85rem; color: var(--muted); }
 input, select {
   background: #0c1613;
@@ -136,6 +137,12 @@ input, select {
   color: var(--ink);
   padding: 0.55rem 0.65rem;
   font: inherit;
+  width: 100%;
+  max-width: 100%;
+}
+code { overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .grid { grid-template-columns: 1fr; }
 }
 .btn {
   display: inline-block;
