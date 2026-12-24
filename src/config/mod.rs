@@ -27,6 +27,12 @@ pub struct Config {
     pub sync_enabled: bool,
     /// Hours between automatic Plaid/Teller syncs (default 24). Zero disables.
     pub sync_interval_hours: u64,
+    /// When false, the statement inbox watcher does not run.
+    pub inbox_enabled: bool,
+    /// Folder scanned for CSV/OFX/QFX/QIF exports.
+    pub inbox_dir: PathBuf,
+    /// Seconds between inbox scans (default 30).
+    pub inbox_interval_seconds: u64,
 }
 
 impl Config {
@@ -124,6 +130,22 @@ impl Config {
         let sync_interval_hours =
             sync_interval_hours_from(env::var("ANCHORED_SYNC_INTERVAL_HOURS").ok().as_deref());
 
+        let inbox_enabled = sync_enabled_from(env::var("ANCHORED_INBOX_ENABLED").ok().as_deref());
+        let inbox_interval_seconds = inbox_interval_seconds_from(
+            env::var("ANCHORED_INBOX_INTERVAL_SECONDS").ok().as_deref(),
+        );
+        let inbox_dir = env::var("ANCHORED_INBOX_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                database_path
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("data"))
+                    .join("inbox")
+            });
+
         Ok(Self {
             database_path,
             database_key: key,
@@ -142,6 +164,9 @@ impl Config {
             in_container,
             sync_enabled,
             sync_interval_hours,
+            inbox_enabled,
+            inbox_dir,
+            inbox_interval_seconds,
         })
     }
 
@@ -184,18 +209,16 @@ impl Config {
         let cert = if let Some(pem) = &self.teller_cert_pem {
             pem.clone()
         } else if let Some(path) = &self.teller_cert_path {
-            std::fs::read_to_string(path).map_err(|_| {
-                "Could not read TELLER_CERT_PATH".to_string()
-            })?
+            std::fs::read_to_string(path)
+                .map_err(|_| "Could not read TELLER_CERT_PATH".to_string())?
         } else {
             return Ok(None);
         };
         let key = if let Some(pem) = &self.teller_key_pem {
             pem.clone()
         } else if let Some(path) = &self.teller_key_path {
-            std::fs::read_to_string(path).map_err(|_| {
-                "Could not read TELLER_KEY_PATH".to_string()
-            })?
+            std::fs::read_to_string(path)
+                .map_err(|_| "Could not read TELLER_KEY_PATH".to_string())?
         } else {
             return Ok(None);
         };
@@ -235,6 +258,24 @@ pub fn sync_interval_hours_from(raw: Option<&str>) -> u64 {
     }
 }
 
+/// Seconds between statement-inbox scans. Default 30. Values below 5 become 5.
+pub fn inbox_interval_seconds_from(raw: Option<&str>) -> u64 {
+    match raw {
+        None => 30,
+        Some(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return 30;
+            }
+            match trimmed.parse::<u64>() {
+                Ok(0) => 30,
+                Ok(n) => n.max(5),
+                Err(_) => 30,
+            }
+        }
+    }
+}
+
 /// Fill selected keys from .env.local or .env when unset.
 fn load_dotenv_keys() {
     const KEYS: &[&str] = &[
@@ -251,6 +292,9 @@ fn load_dotenv_keys() {
         "TELLER_KEY_PEM",
         "ANCHORED_SYNC_ENABLED",
         "ANCHORED_SYNC_INTERVAL_HOURS",
+        "ANCHORED_INBOX_ENABLED",
+        "ANCHORED_INBOX_DIR",
+        "ANCHORED_INBOX_INTERVAL_SECONDS",
         "APP_URL",
         "HOST",
         "PORT",
@@ -324,6 +368,9 @@ impl std::fmt::Debug for Config {
             .field("in_container", &self.in_container)
             .field("sync_enabled", &self.sync_enabled)
             .field("sync_interval_hours", &self.sync_interval_hours)
+            .field("inbox_enabled", &self.inbox_enabled)
+            .field("inbox_dir", &self.inbox_dir)
+            .field("inbox_interval_seconds", &self.inbox_interval_seconds)
             .finish()
     }
 }
@@ -357,6 +404,9 @@ mod tests {
             in_container: false,
             sync_enabled: true,
             sync_interval_hours: 24,
+            inbox_enabled: true,
+            inbox_dir: PathBuf::from("data/inbox"),
+            inbox_interval_seconds: 30,
         };
         let text = format!("{cfg:?}");
         assert!(!text.contains(secret_key));
@@ -389,6 +439,16 @@ mod tests {
     }
 
     #[test]
+    fn inbox_interval_seconds_defaults_and_clamps() {
+        assert_eq!(inbox_interval_seconds_from(None), 30);
+        assert_eq!(inbox_interval_seconds_from(Some("")), 30);
+        assert_eq!(inbox_interval_seconds_from(Some("15")), 15);
+        assert_eq!(inbox_interval_seconds_from(Some("1")), 5);
+        assert_eq!(inbox_interval_seconds_from(Some("0")), 30);
+        assert_eq!(inbox_interval_seconds_from(Some("nope")), 30);
+    }
+
+    #[test]
     fn auto_sync_active_requires_enable_interval_and_bank() {
         let mut cfg = Config {
             database_path: PathBuf::from("data/anchored.db"),
@@ -408,6 +468,9 @@ mod tests {
             in_container: false,
             sync_enabled: true,
             sync_interval_hours: 24,
+            inbox_enabled: true,
+            inbox_dir: PathBuf::from("data/inbox"),
+            inbox_interval_seconds: 30,
         };
         assert!(!cfg.auto_sync_active());
         cfg.teller_application_id = Some("app_test".into());

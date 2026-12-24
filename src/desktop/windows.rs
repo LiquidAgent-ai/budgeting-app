@@ -1,9 +1,9 @@
 //! Windows desktop shell. Opens a window, serves the app on 127.0.0.1, and
 //! seals the database key with DPAPI. The plaintext key is not written to disk.
 
+use super::key_material::{blob_contains_secret, encode_key_material, key_action, KeyAction};
 use crate::config::logging::{error_event, info_event};
 use crate::config::Config;
-use super::key_material::{blob_contains_secret, encode_key_material, key_action, KeyAction};
 use std::path::{Path, PathBuf};
 
 const CREDENTIAL_ERROR: &str = "Anchored could not read the database key from the OS credential store. The database was not opened.";
@@ -385,7 +385,12 @@ fn load_anchored_env_file(path: &Path) {
             continue;
         };
         let key = key.trim();
-        if key != "ANCHORED_SYNC_ENABLED" && key != "ANCHORED_SYNC_INTERVAL_HOURS" {
+        if key != "ANCHORED_SYNC_ENABLED"
+            && key != "ANCHORED_SYNC_INTERVAL_HOURS"
+            && key != "ANCHORED_INBOX_ENABLED"
+            && key != "ANCHORED_INBOX_DIR"
+            && key != "ANCHORED_INBOX_INTERVAL_SECONDS"
+        {
             continue;
         }
         if std::env::var_os(key).is_some_and(|v| !v.is_empty()) {
